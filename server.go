@@ -234,6 +234,7 @@ func (s *Server) createAllocationManager(
 	}
 
 	am, err := allocation.NewManager(allocation.ManagerConfig{
+		RelayMTU:           s.inboundMTU,
 		AllocatePacketConn: addrGenerator.AllocatePacketConn,
 		AllocateListener:   addrGenerator.AllocateListener,
 		AllocateConn:       addrGenerator.AllocateConn,

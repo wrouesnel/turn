@@ -367,10 +367,15 @@ func (a *Allocation) WriteTo(p []byte, addr net.Addr) (n int, err error) {
 //  transport address of the received UDP datagram.  The Data indication
 //  is then sent on the 5-tuple associated with the allocation.
 
-const rtpMTU = 1600
+// defaultRelayMTU is the largest datagram a relay socket receives unless
+// the Manager is configured otherwise.
+const defaultRelayMTU = 1600
 
 func (a *Allocation) packetConnHandler(manager *Manager) {
-	buffer := make([]byte, rtpMTU)
+	// One byte more than the largest datagram relayed, so a datagram too
+	// large to relay whole fills the buffer, and is dropped rather than
+	// relayed truncated.
+	buffer := make([]byte, manager.relayMTU+1)
 
 	for {
 		n, srcAddr, err := a.relayPacketConn.ReadFrom(buffer)
@@ -378,6 +383,12 @@ func (a *Allocation) packetConnHandler(manager *Manager) {
 			manager.DeleteAllocation(a.fiveTuple)
 
 			return
+		}
+		if n > manager.relayMTU {
+			a.log.Debugf("Relay socket %s dropped a datagram from %s larger than %d bytes",
+				a.relayPacketConn.LocalAddr(), srcAddr, manager.relayMTU)
+
+			continue
 		}
 
 		a.log.Debugf("Relay socket %s received %d bytes from %s",

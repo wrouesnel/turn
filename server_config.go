@@ -171,6 +171,8 @@ type ServerConfig struct {
 	StrictAddressFamily bool
 
 	// Sets the server inbound MTU(Maximum transmition unit). Defaults to 1600 bytes.
+	// It also bounds the datagrams an allocation's relay socket receives from
+	// peers and relays to its client: larger ones are dropped.
 	InboundMTU int
 }
 

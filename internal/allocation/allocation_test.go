@@ -6,6 +6,7 @@
 package allocation
 
 import (
+	"bytes"
 	"context"
 	"fmt"
 	"io"
@@ -293,7 +294,7 @@ func TestPacketHandler(t *testing.T) {
 	dataCh := make(chan []byte)
 	// Client listener read data
 	go func() {
-		buffer := make([]byte, rtpMTU)
+		buffer := make([]byte, defaultRelayMTU)
 		for {
 			n, _, err2 := clientListener.ReadFrom(buffer)
 			if err2 != nil {
@@ -712,4 +713,66 @@ func TestAllocationConnHandler_NoPermissionClosesConn(t *testing.T) {
 
 	assert.True(t, conn.wasClosed(), "peer connection without permission must be closed")
 	assert.Equal(t, 0, turnSocket.writeCount(), "no ConnectionAttempt indication must be sent for an unpermitted peer")
+}
+
+// TestPacketHandlerRelayMTU checks a relay socket relays datagrams as large
+// as the Manager's RelayMTU whole, and drops larger ones rather than relay
+// them truncated.
+func TestPacketHandlerRelayMTU(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		relayMTU int
+		size     int
+		relayed  bool
+	}{
+		{"default MTU, small datagram", 0, 1200, true},
+		{"default MTU, jumbo datagram dropped", 0, 4000, false},
+		{"jumbo MTU, jumbo datagram", 9000, 8900, true},
+		{"jumbo MTU, larger datagram dropped", 9000, 9001, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			manager, err := newTestManager()
+			assert.NoError(t, err)
+			if tc.relayMTU > 0 {
+				manager.relayMTU = tc.relayMTU
+			}
+			turnSocket, err := net.ListenPacket("udp4", "127.0.0.1:0") // nolint: noctx
+			assert.NoError(t, err)
+			defer func() { _ = turnSocket.Close() }()
+			client, err := net.ListenPacket("udp4", "127.0.0.1:0") // nolint: noctx
+			assert.NoError(t, err)
+			defer func() { _ = client.Close() }()
+			peer, err := net.ListenPacket("udp4", "127.0.0.1:0") // nolint: noctx
+			assert.NoError(t, err)
+			defer func() { _ = peer.Close() }()
+
+			alloc, err := manager.CreateAllocation(&FiveTuple{
+				SrcAddr: client.LocalAddr(),
+				DstAddr: turnSocket.LocalAddr(),
+			}, turnSocket, proto.ProtoUDP, 0, proto.DefaultLifetime, "", "", proto.RequestedFamilyIPv4)
+			assert.NoError(t, err)
+			defer func() { _ = manager.Close() }()
+			_ = alloc.AddChannelBind(NewChannelBind(proto.MinChannelNumber, peer.LocalAddr(), manager.log),
+				proto.DefaultLifetime, DefaultPermissionTimeout)
+
+			_, port, _ := ipnet.AddrIPPort(alloc.relayPacketConn.LocalAddr())
+			relay, err := net.ResolveUDPAddr("udp4", net.JoinHostPort("127.0.0.1", strconv.Itoa(port)))
+			assert.NoError(t, err)
+			_, err = peer.WriteTo(bytes.Repeat([]byte{7}, tc.size), relay)
+			assert.NoError(t, err)
+
+			buffer := make([]byte, 65536)
+			assert.NoError(t, client.SetReadDeadline(time.Now().Add(500*time.Millisecond)))
+			n, _, err := client.ReadFrom(buffer)
+			if !tc.relayed {
+				assert.Error(t, err, "a datagram larger than the relay MTU was relayed")
+
+				return
+			}
+			assert.NoError(t, err)
+			channelData := &proto.ChannelData{Raw: buffer[:n]}
+			assert.NoError(t, channelData.Decode())
+			assert.Equal(t, tc.size, len(channelData.Data), "the datagram was relayed truncated")
+		})
+	}
 }

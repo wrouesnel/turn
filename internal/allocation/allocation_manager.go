@@ -69,6 +69,10 @@ type ManagerConfig struct {
 	AllocateConn       func(info AllocateConnConfig) (net.Conn, error)
 	PermissionHandler  func(sourceAddr net.Addr, peerIP net.IP) bool
 	EventHandler       EventHandler
+	// RelayMTU is the largest datagram an allocation's relay socket
+	// receives from a peer, and relays to its client. Larger ones are
+	// dropped. Defaults to 1600 bytes.
+	RelayMTU int
 
 	tcpConnectionBindTimeout time.Duration
 }
@@ -92,6 +96,7 @@ type Manager struct {
 	allocateConn       func(conf AllocateConnConfig) (net.Conn, error)
 	permissionHandler  func(sourceAddr net.Addr, peerIP net.IP) bool
 	EventHandler       EventHandler
+	relayMTU           int
 }
 
 // NewManager creates a new instance of Manager.
@@ -112,8 +117,14 @@ func NewManager(config ManagerConfig) (*Manager, error) {
 		tcpConnectionBindTimeout = defaultTCPConnectionBindTimeout
 	}
 
+	relayMTU := config.RelayMTU
+	if relayMTU <= 0 {
+		relayMTU = defaultRelayMTU
+	}
+
 	return &Manager{
 		log:                      config.LeveledLogger,
+		relayMTU:                 relayMTU,
 		allocations:              make(map[FiveTupleFingerprint]*Allocation, 64),
 		allocatePacketConn:       config.AllocatePacketConn,
 		allocateListener:         config.AllocateListener,
